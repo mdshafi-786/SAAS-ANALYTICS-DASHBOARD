@@ -1,93 +1,138 @@
-import pandas as pd
-import numpy as np
-import matplotlib.pyplot as plt
-import seaborn as sns
+"""Exploratory Data Analysis script for the B2B SaaS Sales Funnel dataset.
 
-df = pd.read_csv("Dataset/saas_funnel_data.csv")
-df.head()
-df.info()
-df.describe()
-df.isnull().sum()
-df.duplicated().sum()
+Reuses canonical metric definitions from `src.data` and `src.metrics` so terminal
+output matches the Streamlit dashboard exactly.
+"""
 
-# ── 1. First look ──
-print("=" * 60)
-print("FIRST LOOK AT THE DATA")
-print("=" * 60)
-print(f"\nShape: {df.shape[0]} rows x {df.shape[1]} columns\n")
-print(df.head(10).to_string())
+from __future__ import annotations
 
-# ── 2. Column types & nulls ──
-print("\n" + "=" * 60)
-print("DATA TYPES & MISSING VALUES")
-print("=" * 60)
-info = pd.DataFrame({
-    "dtype": df.dtypes,
-    "non_null": df.notna().sum(),
-    "null": df.isna().sum(),
-    "null_%": (df.isna().sum() / len(df) * 100).round(1)
-})
-print(f"\n{info.to_string()}")
+from src.data import get_as_of_date, load_funnel_data
+from src.insights import generate_key_insights
+from src.metrics import (
+    compute_company_size_metrics,
+    compute_funnel_steps,
+    compute_kpis,
+    compute_lead_source_metrics,
+    compute_rep_leaderboard,
+    compute_velocity_buckets,
+)
 
-# ── 3. Funnel stage distribution ──
-print("\n" + "=" * 60)
-print("WHERE ARE LEADS DROPPING OFF?")
-print("=" * 60)
-stages = df["current_stage"].value_counts()
-print(f"\n{stages.to_string()}")
-total = len(df)
-print(f"\n  Lead → MQL:           {df['mql_date'].notna().sum():>5} ({df['mql_date'].notna().sum()/total*100:.1f}%)")
-print(f"  MQL → Demo Booked:    {df['demo_booked_date'].notna().sum():>5} ({df['demo_booked_date'].notna().sum()/total*100:.1f}%)")
-print(f"  Demo Booked → Done:   {df['demo_completed_date'].notna().sum():>5} ({df['demo_completed_date'].notna().sum()/total*100:.1f}%)")
-print(f"  Demo → Trial:         {df['trial_start_date'].notna().sum():>5} ({df['trial_start_date'].notna().sum()/total*100:.1f}%)")
-print(f"  Trial → Closed Won:   {len(df[df['current_stage']=='Closed Won']):>5} ({len(df[df['current_stage']=='Closed Won'])/total*100:.1f}%)")
 
-# ── 4. Lead source breakdown ──
-print("\n" + "=" * 60)
-print("LEAD SOURCES — WHO BRINGS THE MOST?")
-print("=" * 60)
-print(f"\n{df['lead_source'].value_counts().to_string()}")
+def main() -> None:
+    df = load_funnel_data()
+    as_of_date = get_as_of_date(df)
+    kpis = compute_kpis(df, as_of_date=as_of_date)
 
-# ── 5. Quick cross-tab: source × stage ──
-print("\n" + "=" * 60)
-print("CROSS-TAB: SOURCE × FINAL STAGE")
-print("=" * 60)
-ct = pd.crosstab(df["lead_source"], df["current_stage"])
-print(f"\n{ct.to_string()}")
+    print("=" * 64)
+    print("B2B SAAS SALES FUNNEL — CANONICAL EDA SUMMARY")
+    print("=" * 64)
+    print(
+        f"Rows: {len(df):,} x {df.shape[1]} columns | As-of date: {as_of_date.date() if as_of_date else 'n/a'}"
+    )
+    print(f"Total Leads:               {kpis.total_leads:,}")
+    print(
+        f"Customers Acquired:        {kpis.customers_acquired:,} ({kpis.active_customers} active / {kpis.churned_customers} churned)"
+    )
+    print(f"Closed Lost:               {kpis.closed_lost:,}")
+    print(f"Stalled Open (>60d):       {kpis.stalled_leads:,}")
+    print(
+        f"Win Rate:                  {kpis.win_rate * 100:.1f}%"
+        if kpis.win_rate is not None
+        else "Win Rate: n/a"
+    )
+    print(
+        f"Lead -> Customer Conv:     {kpis.lead_to_customer_conversion * 100:.2f}%"
+        if kpis.lead_to_customer_conversion is not None
+        else "Lead -> Customer Conv: n/a"
+    )
+    print(
+        f"Lifetime Churn (n=23):     {kpis.customer_churn_rate * 100:.1f}%"
+        if kpis.customer_churn_rate is not None
+        else "Lifetime Churn: n/a"
+    )
+    print(f"Bookings Revenue:          ${kpis.bookings_revenue:,.2f}")
+    print(f"Active Revenue:            ${kpis.active_revenue:,.2f}")
+    print(f"Churned Revenue:           ${kpis.churned_revenue:,.2f}")
+    if kpis.median_sales_cycle_days is not None:
+        print(f"Median Sales Cycle:        {kpis.median_sales_cycle_days:.0f} days")
 
-# ── 6. Company size breakdown ──
-print("\n" + "=" * 60)
-print("COMPANY SIZE DISTRIBUTION")
-print("=" * 60)
-print(f"\n{df['company_size'].value_counts().to_string()}")
+    print("\n" + "=" * 64)
+    print("SEQUENTIAL FUNNEL & STEP-TO-STEP CONVERSION")
+    print("=" * 64)
+    for step in compute_funnel_steps(df):
+        step_str = (
+            f"{step.step_conversion_pct:5.1f}%"
+            if step.step_conversion_pct is not None
+            else "  n/a "
+        )
+        print(
+            f"  {step.stage:<18} {step.count:>5,}  "
+            f"({step.pct_of_total:5.2f}% of total | step conv: {step_str} | drop-off: {step.drop_off_count:,})"
+        )
 
-# ── 7. Revenue stats ──
-print("\n" + "=" * 60)
-print("REVENUE (closed deals only)")
-print("=" * 60)
-closed = df[df["deal_value"] > 0]
-print(f"\n  Total deals closed:  {len(closed)}")
-print(f"  Total revenue:       ${closed['deal_value'].sum():,.0f}")
-print(f"  Avg deal size:       ${closed['deal_value'].mean():,.0f}")
-print(f"  Median deal size:    ${closed['deal_value'].median():,.0f}")
-print(f"  Largest deal:        ${closed['deal_value'].max():,.0f}")
+    print("\n" + "=" * 64)
+    print("LEAD SOURCE PERFORMANCE")
+    print("=" * 64)
+    print(
+        compute_lead_source_metrics(df)[
+            [
+                "lead_source",
+                "leads",
+                "share_of_leads_pct",
+                "customers",
+                "conversion_pct",
+                "win_rate_pct",
+                "bookings_revenue",
+                "share_of_revenue_pct",
+            ]
+        ].to_string(index=False)
+    )
 
-# ── 8. Speed to demo ──
-print("\n" + "=" * 60)
-print("DAYS FROM MQL → DEMO BOOKING")
-print("=" * 60)
-speed = df["days_mql_to_demo_booked"].dropna()
-print(f"\n  Count:   {len(speed)}")
-print(f"  Mean:    {speed.mean():.1f} days")
-print(f"  Median:  {speed.median():.1f} days")
-print(f"  Max:     {speed.max():.0f} days")
+    print("\n" + "=" * 64)
+    print("COMPANY SIZE PERFORMANCE")
+    print("=" * 64)
+    print(
+        compute_company_size_metrics(df)[
+            [
+                "company_size",
+                "leads",
+                "customers",
+                "conversion_pct",
+                "win_rate_pct",
+                "revenue_per_lead",
+                "avg_deal_size",
+            ]
+        ].to_string(index=False)
+    )
 
-# ── 9. Sales rep lead count ──
-print("\n" + "=" * 60)
-print("SALES REP — LEAD DISTRIBUTION")
-print("=" * 60)
-print(f"\n{df['sales_rep'].value_counts().to_string()}")
+    print("\n" + "=" * 64)
+    print("SPEED TO DEMO BUCKETS (BOOKED LEADS ONLY, CORRELATION NOT CAUSATION)")
+    print("=" * 64)
+    print(compute_velocity_buckets(df).to_string(index=False))
 
-print("\n" + "=" * 60)
-print("EDA DONE — now let's build the dashboard!")
-print("=" * 60)
+    print("\n" + "=" * 64)
+    print("SALES REP LEADERBOARD")
+    print("=" * 64)
+    print(
+        compute_rep_leaderboard(df)[
+            [
+                "sales_rep",
+                "leads",
+                "customers",
+                "conversion_pct",
+                "win_rate_pct",
+                "bookings_revenue",
+                "median_cycle_days",
+            ]
+        ].to_string(index=False)
+    )
+
+    print("\n" + "=" * 64)
+    print("KEY INSIGHTS")
+    print("=" * 64)
+    for bullet in generate_key_insights(df, as_of_date=as_of_date):
+        print(f"  - {bullet}")
+
+
+if __name__ == "__main__":
+    main()
